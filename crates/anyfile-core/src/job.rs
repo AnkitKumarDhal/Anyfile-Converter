@@ -82,6 +82,15 @@ pub struct PerFileError {
 pub struct JobResult {
     /// Paths to all output files written.
     pub output_files: Vec<PathBuf>,
+
+    /// Total size of successfully processed input files, in bytes.
+    #[serde(default)]
+    pub input_size_bytes: u64,
+
+    /// Total size of all generated output files, in bytes.
+    #[serde(default)]
+    pub output_size_bytes: u64,
+
     /// Wall-clock time for the entire job in milliseconds.
     pub duration_ms: u64,
     /// Files that failed within an otherwise-successful batch.

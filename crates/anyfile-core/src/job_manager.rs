@@ -1,4 +1,9 @@
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -12,6 +17,7 @@ use crate::{
     progress::{ProgressReporter, ProgressUpdate},
     registry::ToolRegistry,
     tool::ToolError,
+    PerFileError,
 };
 
 /// Events emitted by the [`JobManager`] to all subscribers.
@@ -212,8 +218,16 @@ impl JobManager {
 
                     match result {
                         Ok(output) => {
+                            let (input_size_bytes, output_size_bytes) = calculate_job_sizes(
+                                &request.input_files,
+                                &output.output_files,
+                                &output.per_file_errors,
+                            );
+
                             let job_result = JobResult {
                                 output_files: output.output_files,
+                                input_size_bytes,
+                                output_size_bytes,
                                 duration_ms,
                                 per_file_errors: output.per_file_errors,
                             };
@@ -310,4 +324,53 @@ impl JobManager {
             job_arc.write().await.state = state;
         }
     }
+}
+
+/// Returns the size of a file in bytes
+///
+/// a metadata failure should not turn an otherwise successful conversion into a filed job
+fn file_size_bytes(path: &Path) -> u64 {
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), error = %error, "Could not retrieve file size");
+            0
+        }
+    }
+}
+
+/// Calculate aggregate input and output sizes for a completed job
+fn calculate_job_sizes(
+    input_files: &[PathBuf],
+    output_files: &[PathBuf],
+    per_file_errors: &[PerFileError],
+) -> (u64, u64) {
+    let mut failed_inputs = HashMap::new();
+
+    for error in per_file_errors {
+        *failed_inputs
+            .entry(error.input_file.as_path())
+            .or_insert(0usize) += 1;
+    }
+
+    let input_size_bytes = input_files
+        .iter()
+        .filter(|path| {
+            let failures = failed_inputs.entry(path.as_path()).or_insert(0);
+            if *failures > 0 {
+                *failures -= 1;
+                false
+            } else {
+                true
+            }
+        })
+        .map(|path| file_size_bytes(path))
+        .fold(0u64, u64::saturating_add);
+
+    let output_size_bytes = output_files
+        .iter()
+        .map(|path| file_size_bytes(path))
+        .fold(0u64, u64::saturating_add);
+
+    (input_size_bytes, output_size_bytes)
 }
